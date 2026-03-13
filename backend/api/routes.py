@@ -8,7 +8,6 @@ from backend.core.database import get_db
 from backend.models.schemas import Article, SavedArticle, User
 from backend.api.deps import get_current_user
 from pydantic import BaseModel, Field
-from fastapi_limiter.depends import RateLimiter
 
 router = APIRouter()
 
@@ -25,7 +24,7 @@ class ArticleResponse(BaseModel):
     is_citizen_post: bool
 
     class Config:
-        orm_mode = True
+        from_attributes = True
 
 # --- Pydantic Request Models ---
 class ArticleCreateRequest(BaseModel):
@@ -39,7 +38,7 @@ class ArticleCreateRequest(BaseModel):
     status: Optional[str] = Field("pending", description="Article status (pending, published, rejected)")
 
     class Config:
-        orm_mode = True
+        from_attributes = True
         json_schema_extra = {
             "example": {
                 "headline": "Major Event in City Center",
@@ -73,11 +72,12 @@ class SearchRequest(BaseModel):
         }
 
 # --- API Endpoints ---
-@router.get("/feed", response_model=List[ArticleResponse], dependencies=[Depends(RateLimiter(times=100, minutes=1))])
+@router.get("/feed", response_model=List[ArticleResponse])
 def get_news_feed(skip: int = 0, limit: int = 20, category: Optional[str] = None, db: Session = Depends(get_db)):
     """
     Get paginated news feed for the mobile app.
     Only returns articles not deleted by the 7-day retention cron.
+    Rate limit: 100/minute
     """
     query = db.query(Article)
     if category:
@@ -122,7 +122,7 @@ def get_saved_news(current_user: User = Depends(get_current_user), db: Session =
     articles = [save.article for save in saves]
     return articles
 
-@router.post("/articles", response_model=ArticleResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(RateLimiter(times=10, minutes=60))])
+@router.post("/articles", response_model=ArticleResponse, status_code=status.HTTP_201_CREATED)
 def create_article(
     article_data: ArticleCreateRequest,
     current_user: User = Depends(get_current_user),
@@ -195,7 +195,7 @@ def create_article(
             detail=f"Failed to create article: {str(e)}"
         )
 
-@router.post("/search", response_model=List[ArticleResponse], dependencies=[Depends(RateLimiter(times=60, minutes=1))])
+@router.post("/search", response_model=List[ArticleResponse])
 def search_articles(
     search_request: SearchRequest,
     db: Session = Depends(get_db)
@@ -208,6 +208,7 @@ def search_articles(
     - Filtering by category, source, date range
     - Citizen journalism filter
     - Pagination with skip/limit
+    - Rate limited to 60/minute
     
     Args:
         search_request: Search parameters

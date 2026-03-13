@@ -13,24 +13,11 @@ class Settings(BaseSettings):
     GOOGLE_CLIENT_ID: str = os.getenv("GOOGLE_CLIENT_ID", "")
     GOOGLE_CLIENT_SECRET: str = os.getenv("GOOGLE_CLIENT_SECRET", "")
     
-    # Database
-    POSTGRES_USER: str = "newsadmin"
-    POSTGRES_PASSWORD: str = "newspassword"
-    POSTGRES_SERVER: str = "localhost"
-    POSTGRES_PORT: str = "5432"
-    POSTGRES_DB: str = "news_db"
+    # Database - use DATABASE_URL env var for Docker, or construct from individual vars
+    DATABASE_URL: str = os.getenv("DATABASE_URL", "postgresql+pg8000://newsadmin:newspassword@localhost:5432/news_db")
     
-    @property
-    def DATABASE_URL(self) -> str:
-        return f"postgresql+pg8000://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@{self.POSTGRES_SERVER}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
-    
-    # Redis & Celery
-    REDIS_HOST: str = "localhost"
-    REDIS_PORT: int = 6379
-    
-    @property
-    def REDIS_URL(self) -> str:
-        return f"redis://{self.REDIS_HOST}:{self.REDIS_PORT}/0"
+    # Redis & Celery - use REDIS_URL env var for Docker, or construct from individual vars
+    REDIS_URL: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
         
     # External APIs
     MEDIASTACK_API_KEY: str = os.getenv("MEDIASTACK_API_KEY", "")
