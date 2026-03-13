@@ -110,6 +110,7 @@ export default function App() {
       {/* Content Area */}
       <View style={styles.contentArea}>
         {currentTab === 'feed' && <NewsFeed />}
+        {currentTab === 'saved' && <SavedNews />}
         {currentTab === 'upload' && <CitizenUpload />}
         {currentTab === 'profile' && (
           <View style={styles.center}>
@@ -128,9 +129,14 @@ export default function App() {
           <Text style={[styles.tabText, currentTab === 'feed' && styles.tabTextActive]}>Feed</Text>
         </TouchableOpacity>
 
+        <TouchableOpacity style={styles.tabItem} onPress={() => setCurrentTab('saved')}>
+          <Ionicons name={currentTab === 'saved' ? "bookmark" : "bookmark-outline"} size={26} color={currentTab === 'saved' ? "#4A90E2" : "#888"} />
+          <Text style={[styles.tabText, currentTab === 'saved' && styles.tabTextActive]}>Saved</Text>
+        </TouchableOpacity>
+
         <TouchableOpacity style={styles.tabItem} onPress={() => setCurrentTab('upload')}>
           <Ionicons name={currentTab === 'upload' ? "add-circle" : "add-circle-outline"} size={26} color={currentTab === 'upload' ? "#4A90E2" : "#888"} />
-          <Text style={[styles.tabText, currentTab === 'upload' && styles.tabTextActive]}>Post News</Text>
+          <Text style={[styles.tabText, currentTab === 'upload' && styles.tabTextActive]}>Post</Text>
         </TouchableOpacity>
 
         <TouchableOpacity style={styles.tabItem} onPress={() => setCurrentTab('profile')}>
@@ -146,107 +152,201 @@ export default function App() {
 const NewsFeed = () => {
   const [news, setNews] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [nextUrl, setNextUrl] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState(null);
+  const [skip, setSkip] = useState(0);
+  const [hasMore, setHasMore] = useState(true);
 
-  useEffect(() => { fetchNews(`${API_BASE_URL}/feed`); }, []);
+  useEffect(() => { 
+    fetchNews(0); 
+  }, []);
 
-  const fetchNews = async (url) => {
+  const fetchNews = async (skipCount = 0, isRefresh = false) => {
     try {
-      const response = await axios.get(url);
-      if (response.data) {
-        setNews(prev => [...prev, ...response.data]);
-        // Pagination logic removed for snippet simplicity, keeping standard behavior
+      if (isRefresh) {
+        setRefreshing(true);
+      } else if (skipCount === 0) {
+        setLoading(true);
+      }
+      
+      const response = await axios.get(`${API_BASE_URL}/feed`, {
+        params: { skip: skipCount, limit: 10 }
+      });
+      
+      if (response.data && Array.isArray(response.data)) {
+        if (isRefresh || skipCount === 0) {
+          setNews(response.data);
+        } else {
+          setNews(prev => [...prev, ...response.data]);
+        }
+        setHasMore(response.data.length === 10);
+        setSkip(skipCount + response.data.length);
+        setError(null);
       }
     } catch (err) {
-      console.error(err);
-      // Fallback data if API fails or rate limits
-      setNews([
-        {
-          id: "1", publisher: { name: "TechCrunch" },
-          title: "The Future of Urban Mobility in 2025: Autonomous Systems Take the Lead",
-          published_utc: "2024-06-12T14:30:00Z", article_url: "https://techcrunch.com",
-          tickers: ["EV", "AI"],
-          image_url: "https://images.unsplash.com/photo-1593941707882-a5bba14938c7?q=80&w=1000&auto=format&fit=crop",
-          description: "As we approach the midpoint of the decade, urban transportation is undergoing a seismic shift. Autonomous shuttle fleets and smart grids are now the backbone of metropolitan transit systems globally."
-        },
-        {
-          id: "2", publisher: { name: "Neural Link Global" },
-          title: "First Conscious AI Interface Successfully Deployed in Orbit",
-          published_utc: "2024-06-12T15:45:00Z", article_url: "https://wired.com",
-          tickers: ["SPACE", "AI"],
-          image_url: "https://images.unsplash.com/photo-1620712948343-005690d1ebd3?q=80&w=1000&auto=format&fit=crop",
-          description: "In a groundbreaking achievement blurring biology and silicon, the Aethelgard Station has successfully initiated the first bi-directional neural link. The AI interface demonstrated human-level adaptability in managing satellite networks."
-        }
-      ]);
+      console.error("Feed fetch error:", err);
+      setError("Failed to load news. Please check your connection and try again.");
+      
+      // Show placeholder if first load
+      if (skipCount === 0 && news.length === 0) {
+        setNews([
+          {
+            id: 1,
+            headline: "Welcome to AI News",
+            summary: "Pull down to refresh when connected to the internet.",
+            source_name: "AI News Platform",
+            thumbnail_url: "https://images.unsplash.com/photo-1585829365295-ab7cd400c167?q=80&w=1000&auto=format&fit=crop",
+            category: "GENERAL",
+            published_at: new Date().toISOString()
+          }
+        ]);
+      }
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
-  if (loading && news.length === 0) return (
-    <View style={styles.center}><ActivityIndicator size="large" color="#4A90E2" /></View>
-  );
+  const handleRefresh = () => {
+    setSkip(0);
+    fetchNews(0, true);
+  };
+
+  const handleEndReached = () => {
+    if (!loading && hasMore) {
+      fetchNews(skip);
+    }
+  };
+
+  if (loading && news.length === 0) {
+    return (
+      <View style={styles.center}>
+        <ActivityIndicator size="large" color="#4A90E2" />
+        <Text style={{ color: '#888', marginTop: 20 }}>Loading news...</Text>
+      </View>
+    );
+  }
 
   return (
-    <FlatList
-      data={news}
-      keyExtractor={(item) => item.id}
-      showsVerticalScrollIndicator={false}
-      pagingEnabled
-      onEndReached={() => nextUrl && !loading && fetchNews(`${nextUrl}&apiKey=${API_KEY}`)}
-      onEndReachedThreshold={0.5}
-      renderItem={({ item }) => <NewsCard item={item} />}
-    />
+    <View style={{ flex: 1 }}>
+      {error && (
+        <View style={styles.errorBanner}>
+          <Text style={styles.errorText}>{error}</Text>
+        </View>
+      )}
+      <FlatList
+        data={news}
+        keyExtractor={(item) => String(item.id)}
+        showsVerticalScrollIndicator={false}
+        scrollEventThrottle={16}
+        onEndReached={handleEndReached}
+        onEndReachedThreshold={0.5}
+        refreshing={refreshing}
+        onRefresh={handleRefresh}
+        renderItem={({ item }) => <NewsCard key={item.id} item={item} onRefresh={handleRefresh} />}
+        ListEmptyComponent={
+          <View style={styles.emptyState}>
+            <Ionicons name="document-outline" size={50} color="#666" />
+            <Text style={styles.emptyStateText}>No news available</Text>
+          </View>
+        }
+        ListFooterComponent={
+          hasMore && news.length > 0 && (
+            <View style={styles.loadingFooter}>
+              <ActivityIndicator size="small" color="#4A90E2" />
+            </View>
+          )
+        }
+      />
+    </View>
   );
 };
 
 // --- 3. Individual News Card ---
-const NewsCard = ({ item }) => {
+const NewsCard = ({ item, onRefresh }) => {
   const [lastPress, setLastPress] = useState(0);
+  const [isSaved, setIsSaved] = useState(false);
+  const [savingLoading, setSavingLoading] = useState(false);
 
   const handlePress = () => {
     const time = new Date().getTime();
-    if (time - lastPress < 300 && item.article_url) {
-      Linking.openURL(item.article_url).catch(err => console.error("Couldn't load page", err));
+    if (time - lastPress < 300 && item.original_url) {
+      Linking.openURL(item.original_url).catch(err => console.error("Couldn't load page", err));
     }
     setLastPress(time);
   };
 
-  const formattedDate = new Date(item.published_utc).toLocaleDateString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const handleSaveArticle = async () => {
+    setSavingLoading(true);
+    try {
+      await axios.post(`${API_BASE_URL}/articles/${item.id}/save`);
+      setIsSaved(true);
+    } catch (err) {
+      console.error("Save error:", err);
+      alert("Failed to save article. Please try again.");
+    } finally {
+      setSavingLoading(false);
+    }
+  };
+
+  const handleShare = () => {
+    if (item.original_url) {
+      Linking.openURL(`https://twitter.com/intent/tweet?url=${encodeURIComponent(item.original_url)}&text=${encodeURIComponent(item.headline)}`);
+    }
+  };
+
+  const formattedDate = new Date(item.published_at).toLocaleDateString([], { 
+    month: 'short', 
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
 
   return (
-    <TouchableOpacity activeOpacity={1} onPress={handlePress} style={styles.cardContainer}>
-      <Image source={{ uri: item.image_url || 'https://images.unsplash.com/photo-1585829365295-ab7cd400c167?q=80&w=1000&auto=format&fit=crop' }} style={styles.backgroundImage} resizeMode="cover" />
+    <TouchableOpacity 
+      activeOpacity={1} 
+      onPress={handlePress} 
+      style={styles.cardContainer}
+    >
+      <Image 
+        source={{ uri: item.thumbnail_url || 'https://images.unsplash.com/photo-1585829365295-ab7cd400c167?q=80&w=1000&auto=format&fit=crop' }} 
+        style={styles.backgroundImage} 
+        resizeMode="cover"
+      />
       <View style={styles.gradientOverlay} />
       <View style={styles.contentContainer}>
         <View style={styles.topHeader}>
-          <Text style={styles.sourceText}>{item.publisher?.name || 'News Source'}</Text>
+          <Text style={styles.sourceText}>{item.source_name || 'News Source'}</Text>
           <Text style={styles.timeText}>{formattedDate}</Text>
         </View>
         <View style={styles.categoryBadge}>
-          <Text style={styles.categoryText}>{(item.tickers && item.tickers.length > 0) ? item.tickers[0] : 'GENERAL'}</Text>
+          <Text style={styles.categoryText}>{item.category || 'GENERAL'}</Text>
         </View>
-        <Text style={styles.headline} numberOfLines={3}>{item.title}</Text>
-        <Text style={styles.summary}>{item.description}</Text>
+        <Text style={styles.headline} numberOfLines={3}>{item.headline}</Text>
+        <Text style={styles.summary} numberOfLines={4}>{item.summary}</Text>
         <View style={styles.actionRow}>
           <Text style={styles.hintText}>Double-tap to read full article</Text>
           <View style={styles.iconGroup}>
             <TouchableOpacity
+              disabled={savingLoading}
               hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-              onPress={async () => {
-                // Axios will automatically inject the JWT!
-                try {
-                  await axios.post(`${API_BASE_URL}/articles/${item.id}/save`);
-                  alert("Article saved to your profile!");
-                } catch (e) {
-                  // Fallback for mocked UI if actual endpoint fails
-                  alert("Save action mocked locally.");
-                }
-              }}
+              onPress={handleSaveArticle}
             >
-              <Ionicons name="bookmark-outline" size={24} color="#FFF" />
+              {savingLoading ? (
+                <ActivityIndicator size="small" color="#FFF" />
+              ) : (
+                <Ionicons 
+                  name={isSaved ? "bookmark" : "bookmark-outline"} 
+                  size={24} 
+                  color={isSaved ? "#FFD700" : "#FFF"} 
+                />
+              )}
             </TouchableOpacity>
-            <TouchableOpacity style={{ marginLeft: 20 }} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+            <TouchableOpacity 
+              style={{ marginLeft: 20 }} 
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              onPress={handleShare}
+            >
               <Ionicons name="share-social-outline" size={24} color="#FFF" />
             </TouchableOpacity>
           </View>
@@ -255,46 +355,240 @@ const NewsCard = ({ item }) => {
     </TouchableOpacity>
   );
 };
+            </TouchableOpacity>
+          </View>
+        </View>
+      </View>
+    </TouchableOpacity>
+  );
+};
 
-// --- 4. Citizen Journalism Upload Component ---
+// --- 4. Saved News Component ---
+const SavedNews = () => {
+  const [savedNews, setSavedNews] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    fetchSavedNews();
+  }, []);
+
+  const fetchSavedNews = async () => {
+    try {
+      setLoading(true);
+      const response = await axios.get(`${API_BASE_URL}/saved-news`);
+      
+      if (response.data && Array.isArray(response.data)) {
+        setSavedNews(response.data);
+        setError(null);
+      }
+    } catch (err) {
+      console.error("Saved news fetch error:", err);
+      setError("Failed to load saved articles. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <View style={styles.center}>
+        <ActivityIndicator size="large" color="#4A90E2" />
+      </View>
+    );
+  }
+
+  if (error) {
+    return (
+      <View style={styles.center}>
+        <Text style={{ color: '#888', marginBottom: 20 }}>{error}</Text>
+        <TouchableOpacity style={styles.retryBtn} onPress={fetchSavedNews}>
+          <Text style={styles.retryBtnText}>Try Again</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
+  return (
+    <FlatList
+      data={savedNews}
+      keyExtractor={(item) => String(item.id)}
+      showsVerticalScrollIndicator={false}
+      contentContainerStyle={styles.listContainer}
+      renderItem={({ item }) => (
+        <View style={styles.savedNewsItem}>
+          <Image
+            source={{ uri: item.thumbnail_url || 'https://images.unsplash.com/photo-1585829365295-ab7cd400c167?q=80&w=1000' }}
+            style={styles.savedNewsImage}
+            resizeMode="cover"
+          />
+          <View style={styles.savedNewsContent}>
+            <Text style={styles.savedNewsCategory}>{item.category}</Text>
+            <Text style={styles.savedNewsHeadline} numberOfLines={2}>{item.headline}</Text>
+            <Text style={styles.savedNewsSummary} numberOfLines={2}>{item.summary}</Text>
+            <View style={styles.savedNewsFooter}>
+              <Text style={styles.savedNewsSource}>{item.source_name}</Text>
+              <TouchableOpacity onPress={() => item.original_url && Linking.openURL(item.original_url)}>
+                <Text style={styles.readMore}>Read →</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      )}
+      ListEmptyComponent={
+        <View style={[styles.emptyState, { paddingTop: 100 }]}>
+          <Ionicons name="bookmark-outline" size={60} color="#666" />
+          <Text style={styles.emptyStateText}>No saved articles yet</Text>
+          <Text style={styles.emptyStateSubtext}>Articles you save will appear here</Text>
+        </View>
+      }
+    />
+  );
+};
+
+// --- 5. Citizen Journalism Upload Component ---
 const CitizenUpload = () => {
+  const [headline, setHeadline] = useState('');
+  const [details, setDetails] = useState('');
+  const [sourceUrl, setSourceUrl] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [message, setMessage] = useState('');
+  const [messageType, setMessageType] = useState(''); // 'success' or 'error'
+
+  const handleSubmit = async () => {
+    if (!headline.trim()) {
+      setMessage('Please enter a headline');
+      setMessageType('error');
+      return;
+    }
+
+    if (!details.trim()) {
+      setMessage('Please provide details');
+      setMessageType('error');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const response = await axios.post(`${API_BASE_URL}/articles`, {
+        headline,
+        summary: details,
+        original_url: sourceUrl,
+        is_citizen_post: true,
+        status: 'pending'
+      });
+
+      if (response.status === 200 || response.status === 201) {
+        setMessage('Article submitted successfully! It will be reviewed by our AI system.');
+        setMessageType('success');
+        setHeadline('');
+        setDetails('');
+        setSourceUrl('');
+        
+        // Clear message after 3 seconds
+        setTimeout(() => setMessage(''), 3000);
+      }
+    } catch (err) {
+      console.error("Submit error:", err);
+      setMessage(err.response?.data?.detail || 'Failed to submit article. Please try again.');
+      setMessageType('error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
     <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={styles.uploadContainer}>
       <ScrollView contentContainerStyle={styles.uploadScroll}>
         <View style={styles.uploadHeader}>
           <Text style={styles.uploadTitle}>Submit News</Text>
-          <Text style={styles.uploadSubtitle}>Share on-the-ground updates anonymously or build your reporter reputation.</Text>
+          <Text style={styles.uploadSubtitle}>Share on-the-ground updates. Submit for AI review and community fact-checking.</Text>
         </View>
 
-        <TouchableOpacity style={styles.mediaUploadBox}>
-          <Ionicons name="cloud-upload-outline" size={40} color="#4A90E2" />
-          <Text style={styles.mediaUploadText}>Tap to upload Photo/Video</Text>
-          <Text style={styles.mediaUploadSubText}>High-resolution supported</Text>
-        </TouchableOpacity>
+        {message && (
+          <View style={[styles.messageBanner, messageType === 'success' ? styles.successBanner : styles.errorBannerSmall]}>
+            <Ionicons 
+              name={messageType === 'success' ? "checkmark-circle" : "alert-circle"} 
+              size={20} 
+              color={messageType === 'success' ? "#4ADE80" : "#FF6B6B"}
+            />
+            <Text style={[styles.messageText, messageType === 'success' ? styles.successText : styles.errorText]}>
+              {message}
+            </Text>
+          </View>
+        )}
 
         <View style={styles.inputGroup}>
-          <Text style={styles.inputLabel}>Headline</Text>
-          <TextInput style={styles.textInput} placeholder="What's happening?" placeholderTextColor="#666" />
+          <Text style={styles.inputLabel}>
+            <Text style={{ color: '#FF6B6B' }}>*</Text> Headline
+          </Text>
+          <TextInput
+            style={styles.textInput}
+            placeholder="What's the news headline?"
+            placeholderTextColor="#666"
+            value={headline}
+            onChangeText={setHeadline}
+            maxLength={200}
+            editable={!submitting}
+          />
+          <Text style={styles.charCount}>{headline.length}/200</Text>
         </View>
 
         <View style={styles.inputGroup}>
-          <Text style={styles.inputLabel}>Details (Will be AI Summarized)</Text>
+          <Text style={styles.inputLabel}>
+            <Text style={{ color: '#FF6B6B' }}>*</Text> Details (Will be AI Summarized)
+          </Text>
           <TextInput
             style={[styles.textInput, styles.textArea]}
-            placeholder="Provide context and details..."
+            placeholder="Provide full context, facts, and details..."
             placeholderTextColor="#666"
+            value={details}
+            onChangeText={setDetails}
             multiline
-            numberOfLines={4}
+            numberOfLines={5}
+            editable={!submitting}
+            maxLength={2000}
+          />
+          <Text style={styles.charCount}>{details.length}/2000</Text>
+        </View>
+
+        <View style={styles.inputGroup}>
+          <Text style={styles.inputLabel}>Proof/Source URL (Optional)</Text>
+          <TextInput
+            style={styles.textInput}
+            placeholder="e.g. twitter.com/post/... or news link..."
+            placeholderTextColor="#666"
+            value={sourceUrl}
+            onChangeText={setSourceUrl}
+            autoCapitalize="none"
+            editable={!submitting}
+            keyboardType="url"
           />
         </View>
 
-        <View style={styles.inputGroup}>
-          <Text style={styles.inputLabel}>Proof Source URL</Text>
-          <TextInput style={styles.textInput} placeholder="e.g. twitter.com/post/..." placeholderTextColor="#666" autoCapitalize="none" />
+        <View style={styles.infoBox}>
+          <Ionicons name="information-circle-outline" size={20} color="#4A90E2" />
+          <View style={{ flex: 1, marginLeft: 12 }}>
+            <Text style={styles.infoTitle}>Community Guidelines</Text>
+            <Text style={styles.infoText}>
+              • Be factual and specific{'\n'}
+              • Include sources when possible{'\n'}
+              • Avoid unverified claims{'\n'}
+              • Your submission will be reviewed
+            </Text>
+          </View>
         </View>
 
-        <TouchableOpacity style={styles.submitBtn}>
-          <Text style={styles.submitBtnText}>Submit to AI Review</Text>
+        <TouchableOpacity 
+          style={[styles.submitBtn, submitting && styles.submitBtnDisabled]}
+          onPress={handleSubmit}
+          disabled={submitting}
+        >
+          {submitting ? (
+            <ActivityIndicator size="small" color="#FFF" />
+          ) : (
+            <Text style={styles.submitBtnText}>Submit for Review</Text>
+          )}
         </TouchableOpacity>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -355,5 +649,39 @@ const styles = StyleSheet.create({
   loginTitle: { fontSize: 36, fontWeight: 'bold', color: '#FFF', marginBottom: 10, textAlign: 'center' },
   loginSubtitle: { fontSize: 18, color: '#888', textAlign: 'center', paddingHorizontal: 20 },
   logoutBtn: { backgroundColor: '#FF3B30', paddingHorizontal: 30, paddingVertical: 15, borderRadius: 25 },
-  logoutBtnText: { color: '#FFF', fontSize: 16, fontWeight: 'bold' }
+  logoutBtnText: { color: '#FFF', fontSize: 16, fontWeight: 'bold' },
+  // Error & Info Banners
+  errorBanner: { backgroundColor: '#FF6B6B', paddingHorizontal: 20, paddingVertical: 12, marginBottom: 16, borderRadius: 8, flexDirection: 'row', alignItems: 'center' },
+  errorBannerSmall: { backgroundColor: '#FFE5E5', paddingHorizontal: 16, paddingVertical: 12, marginBottom: 16, borderRadius: 8, flexDirection: 'row', alignItems: 'center' },
+  errorText: { color: '#FFF', fontSize: 14, marginLeft: 8, fontWeight: '500' },
+  messageBanner: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, marginBottom: 16, borderRadius: 8 },
+  messageText: { marginLeft: 12, flex: 1, fontSize: 14, fontWeight: '500' },
+  successBanner: { backgroundColor: '#E8F5E9' },
+  successText: { color: '#2E7D32' },
+  // Empty State
+  emptyState: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 40 },
+  emptyStateText: { color: '#CCC', fontSize: 18, fontWeight: '600', marginTop: 20, textAlign: 'center' },
+  emptyStateSubtext: { color: '#888', fontSize: 14, marginTop: 8, textAlign: 'center' },
+  // Saved News
+  listContainer: { paddingHorizontal: 16, paddingVertical: 16 },
+  savedNewsItem: { backgroundColor: '#1A1A1A', borderRadius: 12, overflow: 'hidden', marginBottom: 16, flexDirection: 'row' },
+  savedNewsImage: { width: 100, height: 100, backgroundColor: '#222' },
+  savedNewsContent: { flex: 1, padding: 12, justifyContent: 'space-between' },
+  savedNewsCategory: { color: '#4A90E2', fontSize: 11, fontWeight: '700', textTransform: 'uppercase' },
+  savedNewsHeadline: { color: '#FFF', fontSize: 14, fontWeight: '600', marginVertical: 4 },
+  savedNewsSummary: { color: '#888', fontSize: 12, lineHeight: 16 },
+  savedNewsFooter: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 },
+  savedNewsSource: { color: '#AAA', fontSize: 11 },
+  readMore: { color: '#4A90E2', fontSize: 12, fontWeight: '600' },
+  // Buttons
+  retryBtn: { backgroundColor: '#4A90E2', paddingHorizontal: 30, paddingVertical: 12, borderRadius: 25 },
+  retryBtnText: { color: '#FFF', fontSize: 16, fontWeight: '600' },
+  submitBtnDisabled: { opacity: 0.5 },
+  // Input Enhancements
+  charCount: { color: '#666', fontSize: 11, marginTop: 4, textAlign: 'right' },
+  infoBox: { backgroundColor: '#1A1A1A', borderRadius: 12, padding: 16, marginBottom: 24, flexDirection: 'row', borderLeftWidth: 4, borderLeftColor: '#4A90E2' },
+  infoTitle: { color: '#FFF', fontSize: 14, fontWeight: '600', marginBottom: 8 },
+  infoText: { color: '#AAA', fontSize: 12, lineHeight: 18 },
+  // Loading
+  loadingFooter: { paddingVertical: 20, alignItems: 'center' }
 });
