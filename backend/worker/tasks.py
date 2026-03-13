@@ -40,53 +40,85 @@ chain = summary_prompt | llm
 @shared_task(name="backend.worker.tasks.ingest_news")
 def ingest_news():
     """
-    Fetches latest news from Massive.com, summarizes it, and stores in DB.
-    Triggered periodically via Celery Beat.
+    Fetches latest news from Mediastack API, summarizes it, and stores in DB.
+    Triggered periodically via Celery Beat (every 15 minutes).
     """
     try:
-        logger.info("Starting NewsAPI Ingestion...")
+        logger.info("Starting Mediastack News Ingestion...")
+        
+        if not settings.MEDIASTACK_API_KEY:
+            logger.warning("MEDIASTACK_API_KEY not configured. Skipping ingestion.")
+            return
+        
+        # Fetch from Mediastack API (top 50 recent articles)
         response = requests.get(
-            "https://api.massive.com/v2/reference/news",
-            headers={"Authorization": f"Bearer {settings.NEWSAPI_KEY}"}
+            "https://api.mediastack.com/v1/news",
+            params={
+                "access_key": settings.MEDIASTACK_API_KEY,
+                "limit": 50,
+                "sort": "published_desc"
+            },
+            timeout=30
         )
         response.raise_for_status()
-        articles_data = response.json().get('results', [])
+        articles_data = response.json().get('data', [])
         
         db = SessionLocal()
+        ingested_count = 0
         
         for item in articles_data:
+            url = item.get('url')
+            
             # Prevent duplicates by checking URL
-            if db.query(Article).filter(Article.original_url == item.get('article_url')).first():
+            if db.query(Article).filter(Article.original_url == url).first():
+                logger.debug(f"Article already exists: {url}")
                 continue
-                
+            
             headline = item.get('title', 'No Title')
-            content = item.get('description', '')
+            content = item.get('description', '') or item.get('content', '')
+            
+            # Skip articles without content
+            if not content or not content.strip():
+                logger.debug(f"Skipping article with no content: {headline}")
+                continue
             
             # Generate AI Summary using LangChain + Groq
-            # Note: We fallback to original content if Groq key isn't set yet
-            if settings.GROQ_API_KEY:
-                ai_response = chain.invoke({"headline": headline, "content": content})
-                summary = ai_response.content
-            else:
-                summary = content[:300] + "..." # Fallback mock
+            summary = content[:300] + "..."  # Default fallback
+            try:
+                if settings.GROQ_API_KEY:
+                    ai_response = chain.invoke({"headline": headline, "content": content})
+                    # Ensure we get the content from the response
+                    summary = ai_response.content if hasattr(ai_response, 'content') else str(ai_response)
+                    logger.debug(f"Generated AI summary for: {headline}")
+            except Exception as e:
+                logger.warning(f"AI summarization failed for {headline}: {e}. Using fallback.")
+                summary = content[:300] + "..."
 
-            # Create Database Record
+            # Create Database Record with correct schema
             new_article = Article(
-                title=headline,
-                original_url=item.get('article_url'),
-                source_name=item.get('publisher', {}).get('name', 'Unknown'),
-                image_url=item.get('image_url'),
-                category=item.get('tickers', ['General'])[0] if item.get('tickers') else 'General',
-                summary_60_words=summary,
-                published_at=datetime.strptime(item.get('published_utc'), "%Y-%m-%dT%H:%M:%SZ") if item.get('published_utc') else datetime.utcnow()
+                headline=headline,
+                original_url=url,
+                source_name=item.get('source', 'Unknown'),
+                thumbnail_url=item.get('image'),
+                category=item.get('category', 'General'),
+                summary=summary,
+                status="published",
+                is_citizen_post=False,
+                published_at=datetime.fromisoformat(item.get('published_at').replace('Z', '+00:00')) 
+                           if item.get('published_at') else datetime.utcnow()
             )
             
             db.add(new_article)
-            logger.info(f"Ingested Article: {headline}")
-            
+            ingested_count += 1
+            logger.info(f"Queued for insert: {headline}")
+        
         db.commit()
+        logger.info(f"Successfully ingested {ingested_count} new articles.")
+        
+    except requests.exceptions.RequestException as e:
+        logger.error(f"API request failed during news ingestion: {e}")
     except Exception as e:
-        logger.error(f"Failed to ingest news: {e}")
+        logger.error(f"Failed to ingest news: {e}", exc_info=True)
     finally:
         db.close()
 

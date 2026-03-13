@@ -19,14 +19,13 @@ class Article(Base):
     __tablename__ = "articles"
 
     id = Column(Integer, primary_key=True, index=True)
-    title = Column(String, nullable=False)
-    original_url = Column(String, nullable=True) # Could be null for citizen journalism
+    headline = Column(String, nullable=False)
+    summary = Column(Text, nullable=False)
+    original_url = Column(String, nullable=True) 
     source_name = Column(String, nullable=False)
-    image_url = Column(String, nullable=True)
+    thumbnail_url = Column(String, nullable=True)
     category = Column(String, default="General")
-    
-    # AI Processed Fields
-    summary_60_words = Column(Text, nullable=False)
+    status = Column(String, default="pending") # pending, published, rejected
     
     published_at = Column(DateTime, default=datetime.utcnow, index=True)
     created_at = Column(DateTime, default=datetime.utcnow)

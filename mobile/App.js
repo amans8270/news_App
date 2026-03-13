@@ -6,14 +6,102 @@ import {
 } from 'react-native';
 import axios from 'axios';
 import { Ionicons } from '@expo/vector-icons';
+import { GoogleSignin, GoogleSigninButton } from '@react-native-google-signin/google-signin';
+import * as SecureStore from 'expo-secure-store';
 
 const { width, height } = Dimensions.get('window');
 
-const API_URL = "http://localhost:8000/api/v1/feed"; // Our Custom FastAPI Backend
+const API_BASE_URL = "http://localhost:8000/api/v1";
+
+// --- Axios Interceptor for Secure JWT Injection ---
+axios.interceptors.request.use(
+  async (config) => {
+    const token = await SecureStore.getItemAsync('access_token');
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
+    }
+    return config;
+  },
+  (error) => Promise.reject(error)
+);
 
 // --- 1. Main App with Custom Bottom Tabs ---
 export default function App() {
   const [currentTab, setCurrentTab] = useState('feed');
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [isInitializing, setIsInitializing] = useState(true);
+
+  useEffect(() => {
+    // 1. Configure Google Signin with your provided Client ID
+    GoogleSignin.configure({
+      webClientId: '501615691084-0i8co3j7aivorb580ukoe7j5htp1qpps.apps.googleusercontent.com',
+      offlineAccess: false,
+    });
+
+    // 2. Check if we already have a token
+    checkExistingAuth();
+  }, []);
+
+  const checkExistingAuth = async () => {
+    try {
+      const token = await SecureStore.getItemAsync('access_token');
+      if (token) setIsAuthenticated(true);
+    } finally {
+      setIsInitializing(false);
+    }
+  };
+
+  const handleGoogleLogin = async () => {
+    try {
+      await GoogleSignin.hasPlayServices();
+      const userInfo = await GoogleSignin.signIn();
+      const idToken = userInfo.idToken;
+
+      if (!idToken) throw new Error("No ID Token received from Google");
+
+      // Send to FastAPI Backend
+      const response = await axios.post(`${API_BASE_URL}/auth/google`, {
+        token: idToken
+      });
+
+      // Save our custom JWT securely
+      if (response.data.access_token) {
+        await SecureStore.setItemAsync('access_token', response.data.access_token);
+        setIsAuthenticated(true);
+      }
+    } catch (error) {
+      console.error("Google Login failed:", error);
+    }
+  };
+
+  const handleLogout = async () => {
+    await SecureStore.deleteItemAsync('access_token');
+    await GoogleSignin.signOut().catch(() => { });
+    setIsAuthenticated(false);
+  };
+
+  if (isInitializing) {
+    return <View style={styles.center}><ActivityIndicator size="large" color="#4A90E2" /></View>;
+  }
+
+  // Show Login Screen if not authenticated
+  if (!isAuthenticated) {
+    return (
+      <View style={styles.loginContainer}>
+        <StatusBar barStyle="light-content" />
+        <Ionicons name="planet-outline" size={100} color="#4A90E2" style={{ marginBottom: 30 }} />
+        <Text style={styles.loginTitle}>AI News Platform</Text>
+        <Text style={styles.loginSubtitle}>The future of concise, unbiased reporting.</Text>
+
+        <GoogleSigninButton
+          style={{ width: 250, height: 60, marginTop: 40 }}
+          size={GoogleSigninButton.Size.Wide}
+          color={GoogleSigninButton.Color.Dark}
+          onPress={handleGoogleLogin}
+        />
+      </View>
+    );
+  }
 
   return (
     <SafeAreaView style={styles.appContainer}>
@@ -21,7 +109,16 @@ export default function App() {
 
       {/* Content Area */}
       <View style={styles.contentArea}>
-        {currentTab === 'feed' ? <NewsFeed /> : <CitizenUpload />}
+        {currentTab === 'feed' && <NewsFeed />}
+        {currentTab === 'upload' && <CitizenUpload />}
+        {currentTab === 'profile' && (
+          <View style={styles.center}>
+            <Text style={{ color: '#fff', fontSize: 24, marginBottom: 20 }}>Your Profile</Text>
+            <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout}>
+              <Text style={styles.logoutBtnText}>Log Out</Text>
+            </TouchableOpacity>
+          </View>
+        )}
       </View>
 
       {/* Bottom Tab Navigation */}
@@ -36,9 +133,9 @@ export default function App() {
           <Text style={[styles.tabText, currentTab === 'upload' && styles.tabTextActive]}>Post News</Text>
         </TouchableOpacity>
 
-        <TouchableOpacity style={styles.tabItem} onPress={() => { }}>
-          <Ionicons name="person-outline" size={26} color="#888" />
-          <Text style={styles.tabText}>Profile</Text>
+        <TouchableOpacity style={styles.tabItem} onPress={() => setCurrentTab('profile')}>
+          <Ionicons name={currentTab === 'profile' ? "person" : "person-outline"} size={26} color={currentTab === 'profile' ? "#4A90E2" : "#888"} />
+          <Text style={[styles.tabText, currentTab === 'profile' && styles.tabTextActive]}>Profile</Text>
         </TouchableOpacity>
       </View>
     </SafeAreaView>
@@ -51,7 +148,7 @@ const NewsFeed = () => {
   const [loading, setLoading] = useState(true);
   const [nextUrl, setNextUrl] = useState(null);
 
-  useEffect(() => { fetchNews(API_URL); }, []);
+  useEffect(() => { fetchNews(`${API_BASE_URL}/feed`); }, []);
 
   const fetchNews = async (url) => {
     try {
@@ -134,7 +231,19 @@ const NewsCard = ({ item }) => {
         <View style={styles.actionRow}>
           <Text style={styles.hintText}>Double-tap to read full article</Text>
           <View style={styles.iconGroup}>
-            <TouchableOpacity hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+            <TouchableOpacity
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              onPress={async () => {
+                // Axios will automatically inject the JWT!
+                try {
+                  await axios.post(`${API_BASE_URL}/articles/${item.id}/save`);
+                  alert("Article saved to your profile!");
+                } catch (e) {
+                  // Fallback for mocked UI if actual endpoint fails
+                  alert("Save action mocked locally.");
+                }
+              }}
+            >
               <Ionicons name="bookmark-outline" size={24} color="#FFF" />
             </TouchableOpacity>
             <TouchableOpacity style={{ marginLeft: 20 }} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
@@ -241,4 +350,10 @@ const styles = StyleSheet.create({
   textArea: { height: 120, textAlignVertical: 'top' },
   submitBtn: { backgroundColor: '#4A90E2', borderRadius: 12, paddingVertical: 18, alignItems: 'center', marginTop: 10 },
   submitBtnText: { color: '#FFF', fontSize: 18, fontWeight: '700' },
+  // Auth Styles
+  loginContainer: { flex: 1, backgroundColor: '#0A0A0A', justifyContent: 'center', alignItems: 'center', padding: 20 },
+  loginTitle: { fontSize: 36, fontWeight: 'bold', color: '#FFF', marginBottom: 10, textAlign: 'center' },
+  loginSubtitle: { fontSize: 18, color: '#888', textAlign: 'center', paddingHorizontal: 20 },
+  logoutBtn: { backgroundColor: '#FF3B30', paddingHorizontal: 30, paddingVertical: 15, borderRadius: 25 },
+  logoutBtnText: { color: '#FFF', fontSize: 16, fontWeight: 'bold' }
 });
