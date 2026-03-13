@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
 from typing import List, Optional
@@ -7,7 +7,7 @@ from datetime import datetime
 from backend.core.database import get_db
 from backend.models.schemas import Article, SavedArticle, User
 from backend.api.deps import get_current_user
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from fastapi_limiter.depends import RateLimiter
 
 router = APIRouter()
@@ -26,6 +26,30 @@ class ArticleResponse(BaseModel):
 
     class Config:
         orm_mode = True
+
+# --- Pydantic Request Models ---
+class ArticleCreateRequest(BaseModel):
+    """Request model for creating a new article (citizen journalism)"""
+    headline: str = Field(..., min_length=5, max_length=200, description="Article headline")
+    summary: str = Field(..., min_length=20, max_length=2000, description="Article details/content")
+    original_url: Optional[str] = Field(None, max_length=500, description="Source URL if available")
+    category: Optional[str] = Field("General", max_length=50, description="Article category")
+    thumbnail_url: Optional[str] = Field(None, max_length=500, description="Thumbnail image URL")
+    is_citizen_post: bool = Field(True, description="Whether this is from citizen journalism")
+    status: Optional[str] = Field("pending", description="Article status (pending, published, rejected)")
+
+    class Config:
+        orm_mode = True
+        json_schema_extra = {
+            "example": {
+                "headline": "Major Event in City Center",
+                "summary": "A detailed account of what happened...",
+                "original_url": "https://twitter.com/user/status/123",
+                "category": "Breaking",
+                "is_citizen_post": True,
+                "status": "pending"
+            }
+        }
 
 # --- API Endpoints ---
 @router.get("/feed", response_model=List[ArticleResponse], dependencies=[Depends(RateLimiter(times=100, minutes=1))])
@@ -76,3 +100,76 @@ def get_saved_news(current_user: User = Depends(get_current_user), db: Session =
     saves = db.query(SavedArticle).filter(SavedArticle.user_id == current_user.id).all()
     articles = [save.article for save in saves]
     return articles
+
+@router.post("/articles", response_model=ArticleResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(RateLimiter(times=10, minutes=60))])
+def create_article(
+    article_data: ArticleCreateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    Create a new article (citizen journalism submission).
+    
+    Rate limited to 10 submissions per hour to prevent spam.
+    
+    Args:
+        article_data: Article details from form submission
+        current_user: Authenticated user making the submission
+        db: Database session
+    
+    Returns:
+        ArticleResponse: The created article with ID and timestamps
+    
+    Raises:
+        HTTPException: If validation fails or rate limit exceeded
+    """
+    try:
+        # Prevent duplicate submissions within 5 minutes for the same user
+        from datetime import timedelta
+        recent_article = db.query(Article).filter(
+            Article.headline == article_data.headline,
+            Article.is_citizen_post == True,
+            Article.created_at >= datetime.utcnow() - timedelta(minutes=5)
+        ).first()
+        
+        if recent_article:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Similar article submitted recently. Please wait before submitting again."
+            )
+        
+        # Create new article record
+        new_article = Article(
+            headline=article_data.headline,
+            summary=article_data.summary,
+            original_url=article_data.original_url,
+            source_name="Community",  # Mark as community submission
+            thumbnail_url=article_data.thumbnail_url,
+            category=article_data.category or "General",
+            status=article_data.status or "pending",
+            is_citizen_post=True,
+            published_at=datetime.utcnow()
+        )
+        
+        db.add(new_article)
+        db.commit()
+        db.refresh(new_article)
+        
+        # Auto-save the article for the submitting user
+        save_record = SavedArticle(
+            user_id=current_user.id,
+            article_id=new_article.id
+        )
+        db.add(save_record)
+        db.commit()
+        
+        return new_article
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to create article: {str(e)}"
+        )
