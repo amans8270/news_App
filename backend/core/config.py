@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     GOOGLE_CLIENT_SECRET: str = os.getenv("GOOGLE_CLIENT_SECRET", "")
     
     # Database - use DATABASE_URL env var for Docker, or construct from individual vars
-    DATABASE_URL: str = os.getenv("DATABASE_URL", "postgresql+pg8000://newsadmin:newspassword@localhost:5432/news_db")
+    DATABASE_URL: str = os.getenv("DATABASE_URL", "postgresql://newsadmin:newspassword@localhost:5432/news_db")
     
     # Redis & Celery - use REDIS_URL env var for Docker, or construct from individual vars
     REDIS_URL: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")

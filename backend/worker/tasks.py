@@ -4,7 +4,8 @@ from typing import List, Dict
 
 from celery import shared_task
 from langchain_groq import ChatGroq
-from langchain.prompts import PromptTemplate
+from langchain_core.prompts import PromptTemplate
+
 import requests
 
 from backend.core.config import settings
@@ -19,8 +20,9 @@ logger = logging.getLogger(__name__)
 llm = ChatGroq(
     temperature=0.2,
     groq_api_key=settings.GROQ_API_KEY,
-    model_name="mixtral-8x7b-32768"
+    model_name="llama-3.1-8b-instant"
 )
+
 
 # 60-Word Summary Prompt
 summary_prompt = PromptTemplate(

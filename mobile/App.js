@@ -6,12 +6,16 @@ import {
 } from 'react-native';
 import axios from 'axios';
 import { Ionicons } from '@expo/vector-icons';
-import { GoogleSignin, GoogleSigninButton } from '@react-native-google-signin/google-signin';
+import * as Google from 'expo-auth-session/providers/google';
+import * as WebBrowser from 'expo-web-browser';
 import * as SecureStore from 'expo-secure-store';
+import * as AuthSession from 'expo-auth-session';
+
+WebBrowser.maybeCompleteAuthSession();
 
 const { width, height } = Dimensions.get('window');
 
-const API_BASE_URL = "http://localhost:8000/api/v1";
+const API_BASE_URL = "http://192.168.29.126:8000/api/v1"; // Updated to use your local IP instead of localhost
 
 // --- Axios Interceptor for Secure JWT Injection ---
 axios.interceptors.request.use(
@@ -31,16 +35,31 @@ export default function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isInitializing, setIsInitializing] = useState(true);
 
-  useEffect(() => {
-    // 1. Configure Google Signin with your provided Client ID
-    GoogleSignin.configure({
-      webClientId: '501615691084-0i8co3j7aivorb580ukoe7j5htp1qpps.apps.googleusercontent.com',
-      offlineAccess: false,
-    });
+  // --- Google Auth Session Request ---
+  const [request, response, promptAsync] = Google.useIdTokenAuthRequest({
+    clientId: '501615691084-0i8co3j7aivorb580ukoe7j5htp1qpps.apps.googleusercontent.com',
+  }, { useProxy: true });
 
-    // 2. Check if we already have a token
+  useEffect(() => {
     checkExistingAuth();
   }, []);
+
+  useEffect(() => {
+    console.log("Auth Response State:", response?.type);
+    if (response?.type === 'success') {
+      const { id_token } = response.params;
+      if (id_token) {
+        console.log("ID Token received, authenticating with backend...");
+        handleBackendLogin(id_token);
+      } else {
+        console.error("Success without ID Token. Params:", response.params);
+        alert("Authentication succeeded, but no token was retrieved.");
+      }
+    } else if (response?.type === 'error') {
+      console.error("Google Auth Error:", response.error);
+      alert("Google Auth Error: " + (response.error?.description || "Check console"));
+    }
+  }, [response]);
 
   const checkExistingAuth = async () => {
     try {
@@ -51,32 +70,26 @@ export default function App() {
     }
   };
 
-  const handleGoogleLogin = async () => {
+  const handleBackendLogin = async (idToken) => {
     try {
-      await GoogleSignin.hasPlayServices();
-      const userInfo = await GoogleSignin.signIn();
-      const idToken = userInfo.idToken;
-
       if (!idToken) throw new Error("No ID Token received from Google");
 
-      // Send to FastAPI Backend
-      const response = await axios.post(`${API_BASE_URL}/auth/google`, {
+      const res = await axios.post(`${API_BASE_URL}/auth/google`, {
         token: idToken
       });
 
-      // Save our custom JWT securely
-      if (response.data.access_token) {
-        await SecureStore.setItemAsync('access_token', response.data.access_token);
+      if (res.data.access_token) {
+        await SecureStore.setItemAsync('access_token', res.data.access_token);
         setIsAuthenticated(true);
       }
     } catch (error) {
-      console.error("Google Login failed:", error);
+      console.error("Backend Login failed:", error);
+      alert("Login failed. Please try again.");
     }
   };
 
   const handleLogout = async () => {
     await SecureStore.deleteItemAsync('access_token');
-    await GoogleSignin.signOut().catch(() => { });
     setIsAuthenticated(false);
   };
 
@@ -84,24 +97,8 @@ export default function App() {
     return <View style={styles.center}><ActivityIndicator size="large" color="#4A90E2" /></View>;
   }
 
-  // Show Login Screen if not authenticated
-  if (!isAuthenticated) {
-    return (
-      <View style={styles.loginContainer}>
-        <StatusBar barStyle="light-content" />
-        <Ionicons name="planet-outline" size={100} color="#4A90E2" style={{ marginBottom: 30 }} />
-        <Text style={styles.loginTitle}>AI News Platform</Text>
-        <Text style={styles.loginSubtitle}>The future of concise, unbiased reporting.</Text>
+  // Removed the full-screen authentication gate to allow Guest access.
 
-        <GoogleSigninButton
-          style={{ width: 250, height: 60, marginTop: 40 }}
-          size={GoogleSigninButton.Size.Wide}
-          color={GoogleSigninButton.Color.Dark}
-          onPress={handleGoogleLogin}
-        />
-      </View>
-    );
-  }
 
   return (
     <SafeAreaView style={styles.appContainer}>
@@ -109,15 +106,53 @@ export default function App() {
 
       {/* Content Area */}
       <View style={styles.contentArea}>
-        {currentTab === 'feed' && <NewsFeed />}
-        {currentTab === 'saved' && <SavedNews />}
-        {currentTab === 'upload' && <CitizenUpload />}
+        {currentTab === 'feed' && <NewsFeed isAuthenticated={isAuthenticated} setCurrentTab={setCurrentTab} />}
+        {currentTab === 'saved' && (
+          isAuthenticated ? <SavedNews /> : (
+            <View style={styles.center}>
+              <Ionicons name="lock-closed" size={80} color="#333" />
+              <Text style={styles.loginPromptText}>Login to see your saved articles</Text>
+              <TouchableOpacity style={styles.smallLoginBtn} onPress={() => setCurrentTab('profile')}>
+                <Text style={styles.smallLoginBtnText}>Go to Login</Text>
+              </TouchableOpacity>
+            </View>
+          )
+        )}
+        {currentTab === 'upload' && (
+          isAuthenticated ? <CitizenUpload /> : (
+            <View style={styles.center}>
+              <Ionicons name="pencil" size={80} color="#333" />
+              <Text style={styles.loginPromptText}>Login to post your own news</Text>
+              <TouchableOpacity style={styles.smallLoginBtn} onPress={() => setCurrentTab('profile')}>
+                <Text style={styles.smallLoginBtnText}>Go to Login</Text>
+              </TouchableOpacity>
+            </View>
+          )
+        )}
         {currentTab === 'profile' && (
           <View style={styles.center}>
-            <Text style={{ color: '#fff', fontSize: 24, marginBottom: 20 }}>Your Profile</Text>
-            <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout}>
-              <Text style={styles.logoutBtnText}>Log Out</Text>
-            </TouchableOpacity>
+            {isAuthenticated ? (
+              <>
+                <Text style={{ color: '#fff', fontSize: 24, marginBottom: 20 }}>Your Profile</Text>
+                <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout}>
+                  <Text style={styles.logoutBtnText}>Log Out</Text>
+                </TouchableOpacity>
+              </>
+            ) : (
+              <View style={styles.loginContainer}>
+                <Ionicons name="planet-outline" size={80} color="#4A90E2" style={{ marginBottom: 20 }} />
+                <Text style={styles.loginTitleSmall}>Welcome to AI News</Text>
+                <Text style={styles.loginSubtitleSmall}>Sign in to save articles and post news.</Text>
+                <TouchableOpacity 
+                  style={styles.googleBtn} 
+                  disabled={!request}
+                  onPress={() => promptAsync()}
+                >
+                  <Ionicons name="logo-google" size={24} color="#FFF" style={{ marginRight: 15 }} />
+                  <Text style={styles.googleBtnText}>Continue with Google</Text>
+                </TouchableOpacity>
+              </View>
+            )}
           </View>
         )}
       </View>
@@ -149,7 +184,7 @@ export default function App() {
 }
 
 // --- 2. News Feed Component ---
-const NewsFeed = () => {
+const NewsFeed = ({ isAuthenticated, setCurrentTab }) => {
   const [news, setNews] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -158,6 +193,7 @@ const NewsFeed = () => {
   const [hasMore, setHasMore] = useState(true);
 
   useEffect(() => { 
+    console.log("NewsFeed mounted, isAuthenticated:", isAuthenticated);
     fetchNews(0); 
   }, []);
 
@@ -243,11 +279,25 @@ const NewsFeed = () => {
         onEndReachedThreshold={0.5}
         refreshing={refreshing}
         onRefresh={handleRefresh}
-        renderItem={({ item }) => <NewsCard key={item.id} item={item} onRefresh={handleRefresh} />}
+        renderItem={({ item }) => (
+          <NewsCard 
+            key={item.id} 
+            item={item} 
+            onRefresh={handleRefresh} 
+            isAuthenticated={isAuthenticated}
+            onPromptLogin={() => setCurrentTab('profile')}
+          />
+        )}
         ListEmptyComponent={
           <View style={styles.emptyState}>
             <Ionicons name="document-outline" size={50} color="#666" />
             <Text style={styles.emptyStateText}>No news available</Text>
+            <TouchableOpacity 
+              style={[styles.retryBtn, { marginTop: 20 }]} 
+              onPress={() => fetchNews(0)}
+            >
+              <Text style={styles.retryBtnText}>Retry Fetch</Text>
+            </TouchableOpacity>
           </View>
         }
         ListFooterComponent={
@@ -263,7 +313,7 @@ const NewsFeed = () => {
 };
 
 // --- 3. Individual News Card ---
-const NewsCard = ({ item, onRefresh }) => {
+const NewsCard = ({ item, onRefresh, isAuthenticated, onPromptLogin }) => {
   const [lastPress, setLastPress] = useState(0);
   const [isSaved, setIsSaved] = useState(false);
   const [savingLoading, setSavingLoading] = useState(false);
@@ -277,6 +327,11 @@ const NewsCard = ({ item, onRefresh }) => {
   };
 
   const handleSaveArticle = async () => {
+    if (!isAuthenticated) {
+      alert("Please login to save articles!");
+      onPromptLogin();
+      return;
+    }
     setSavingLoading(true);
     try {
       await axios.post(`${API_BASE_URL}/articles/${item.id}/save`);
@@ -355,13 +410,7 @@ const NewsCard = ({ item, onRefresh }) => {
     </TouchableOpacity>
   );
 };
-            </TouchableOpacity>
-          </View>
-        </View>
-      </View>
-    </TouchableOpacity>
-  );
-};
+
 
 // --- 4. Saved News Component ---
 const SavedNews = () => {
@@ -650,6 +699,23 @@ const styles = StyleSheet.create({
   loginSubtitle: { fontSize: 18, color: '#888', textAlign: 'center', paddingHorizontal: 20 },
   logoutBtn: { backgroundColor: '#FF3B30', paddingHorizontal: 30, paddingVertical: 15, borderRadius: 25 },
   logoutBtnText: { color: '#FFF', fontSize: 16, fontWeight: 'bold' },
+  googleBtn: { 
+    flexDirection: 'row', 
+    alignItems: 'center', 
+    backgroundColor: '#4285F4', 
+    paddingHorizontal: 25, 
+    paddingVertical: 15, 
+    borderRadius: 30, 
+    marginTop: 40,
+    width: 280,
+    justifyContent: 'center',
+    elevation: 3,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.25,
+    shadowRadius: 3.84,
+  },
+  googleBtnText: { color: '#FFF', fontSize: 18, fontWeight: '600' },
   // Error & Info Banners
   errorBanner: { backgroundColor: '#FF6B6B', paddingHorizontal: 20, paddingVertical: 12, marginBottom: 16, borderRadius: 8, flexDirection: 'row', alignItems: 'center' },
   errorBannerSmall: { backgroundColor: '#FFE5E5', paddingHorizontal: 16, paddingVertical: 12, marginBottom: 16, borderRadius: 8, flexDirection: 'row', alignItems: 'center' },
@@ -683,5 +749,12 @@ const styles = StyleSheet.create({
   infoTitle: { color: '#FFF', fontSize: 14, fontWeight: '600', marginBottom: 8 },
   infoText: { color: '#AAA', fontSize: 12, lineHeight: 18 },
   // Loading
-  loadingFooter: { paddingVertical: 20, alignItems: 'center' }
+  loadingFooter: { paddingVertical: 20, alignItems: 'center' },
+  // Guest Logic Styles
+  loginPromptText: { color: '#888', fontSize: 18, marginTop: 20, textAlign: 'center', paddingHorizontal: 40 },
+  smallLoginBtn: { backgroundColor: '#4A90E2', paddingHorizontal: 25, paddingVertical: 12, borderRadius: 20, marginTop: 20 },
+  smallLoginBtnText: { color: '#FFF', fontWeight: 'bold' },
+  loginTitleSmall: { fontSize: 24, fontWeight: 'bold', color: '#FFF', marginBottom: 8 },
+  loginSubtitleSmall: { fontSize: 14, color: '#888', textAlign: 'center', marginBottom: 20 }
 });
+

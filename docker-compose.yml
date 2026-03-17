@@ -3,8 +3,7 @@ version: '3.8'
 services:
   db:
     image: postgres:15-alpine
-    container_name: newsapp_postgres
-    restart: always
+    container_name: news_db
     environment:
       POSTGRES_USER: newsadmin
       POSTGRES_PASSWORD: newspassword
@@ -21,12 +20,9 @@ services:
 
   redis:
     image: redis:7-alpine
-    container_name: newsapp_redis
-    restart: always
+    container_name: news_redis
     ports:
       - "6379:6379"
-    volumes:
-      - redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -34,25 +30,64 @@ services:
       retries: 5
 
   backend:
-    build: .
-    container_name: newsapp_backend
-    restart: always
+    build: 
+      context: .
+      dockerfile: ./backend/Dockerfile
+    container_name: news_backend
+    command: uvicorn backend.main:app --host 0.0.0.0 --port 8000
+    volumes:
+      - ./backend:/app/backend
     ports:
       - "8000:8000"
     environment:
-      DATABASE_URL: postgresql://newsadmin:newspassword@db:5432/news_db
-      REDIS_URL: redis://redis:6379
-      GROQ_API_KEY: ${GROQ_API_KEY}
-      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
-      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
-      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-your-secret-key-change-in-production}
+      - DATABASE_URL=postgresql://newsadmin:newspassword@db:5432/news_db
+      - REDIS_URL=redis://redis:6379/0
+      - MEDIASTACK_API_KEY=${MEDIASTACK_API_KEY}
+      - GROQ_API_KEY=${GROQ_API_KEY}
+      - SECRET_KEY=${SECRET_KEY:-supersecretkey}
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
-    command: sh -c "alembic upgrade head && uvicorn backend.main:app --host 0.0.0.0 --port 8000"
+
+  worker:
+    build: 
+      context: .
+      dockerfile: ./backend/Dockerfile
+    container_name: news_worker
+    command: celery -A backend.worker.celery_app:celery_app worker --loglevel=info
+    volumes:
+      - ./backend:/app/backend
+    environment:
+      - DATABASE_URL=postgresql://newsadmin:newspassword@db:5432/news_db
+      - REDIS_URL=redis://redis:6379/0
+      - MEDIASTACK_API_KEY=${MEDIASTACK_API_KEY}
+      - GROQ_API_KEY=${GROQ_API_KEY}
+      - C_FORCE_ROOT=true
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  beat:
+    build: 
+      context: .
+      dockerfile: ./backend/Dockerfile
+    container_name: news_beat
+    command: celery -A backend.worker.celery_app:celery_app beat --loglevel=info
+    volumes:
+      - ./backend:/app/backend
+    environment:
+      - DATABASE_URL=postgresql://newsadmin:newspassword@db:5432/news_db
+      - REDIS_URL=redis://redis:6379/0
+      - C_FORCE_ROOT=true
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 
 volumes:
   postgres_data:
-  redis_data:
